@@ -1,0 +1,230 @@
+/* ============================================================================
+   7books — shared book typography
+   ----------------------------------------------------------------------------
+   Used by BOTH the web reader (src/components/reader/BookContent.jsx) and the
+   server-side PDF exporter (7books-backend/python/export_pdf.py), so a themed
+   book looks the same on screen and on paper.
+
+   SOURCE OF TRUTH: src/styles/book.css
+   After editing run:  npm run sync-css   (copies it to the backend)
+
+   Rules of the road (WeasyPrint compatibility): no calc(), clamp(), min(),
+   max(), :is(), :where(), nesting or aspect-ratio in this file.
+   ========================================================================== */
+
+.book {
+  font-family: var(--font);
+  font-size: var(--fs);
+  line-height: var(--lh);
+  color: var(--ink);
+  text-rendering: optimizeLegibility;
+  font-kerning: normal;
+  font-variant-ligatures: common-ligatures;
+  overflow-wrap: break-word;
+}
+
+/* ---------- paragraphs ---------- */
+.book .p {
+  margin: 0;
+  orphans: 2;
+  widows: 2;
+}
+.book.pm-space .p { margin-bottom: 0.85em; }
+.book.pm-orig-indent .p.fi { text-indent: 1.6em; }
+.book.pm-book .p + .p { text-indent: 1.6em; }
+.book .p.c { text-align: center; text-indent: 0; }
+.book .p.r { text-align: right; text-indent: 0; }
+
+.book.al-justify .p,
+.book.al-justify .li,
+.book.al-justify .q { text-align: justify; hyphens: auto; -webkit-hyphens: auto; }
+.book.al-left .p,
+.book.al-left .li,
+.book.al-left .q { text-align: left; }
+.book .p.c { text-align: center; }
+.book .p.r { text-align: right; }
+
+/* original indentation (block indents) */
+.book.keep-indent .p.in1 { padding-left: 1.5em; }
+.book.keep-indent .p.in2 { padding-left: 3em; }
+.book.keep-indent .p.in3 { padding-left: 4.5em; }
+
+/* ---------- headings (shape comes from the preset classes below) ---------- */
+.book .h {
+  font-family: var(--head-font);
+  font-weight: 700;
+  line-height: 1.12;
+  margin: 0;
+  color: var(--ink);
+  break-after: avoid;
+  page-break-after: avoid;
+  break-inside: avoid;
+  page-break-inside: avoid;
+  text-indent: 0;
+  hyphens: manual;
+}
+.book .h1 { font-size: var(--h1); margin: 1.5em 0 0.7em; }
+.book .h2 { font-size: var(--h2); margin: 1.35em 0 0.55em; }
+.book .h3 { font-size: var(--h3); margin: 1.2em 0 0.45em; }
+.book.hp-classic .h.c, .book.hp-editorial .h.c, .book.hp-minimal .h.c { text-align: center; }
+.book .h:first-child { margin-top: 0; }
+
+/* Classic — centred chapter titles, italic sub-heads */
+.book.hp-classic .h1 { text-align: center; font-weight: 600; letter-spacing: 0.01em; }
+.book.hp-classic .h2 { font-style: italic; font-weight: 500; }
+.book.hp-classic .h3 { font-weight: 700; }
+
+/* Modern — big, tight, left-aligned sans */
+.book.hp-modern .h1 { font-weight: 700; letter-spacing: -0.035em; line-height: 1.02; }
+.book.hp-modern .h2 { font-weight: 650; letter-spacing: -0.02em; }
+.book.hp-modern .h3 { font-weight: 600; letter-spacing: -0.01em; }
+
+/* Editorial — spaced capitals with a short accent rule */
+.book.hp-editorial .h1 {
+  text-align: center; text-transform: uppercase; letter-spacing: 0.16em; font-weight: 600;
+}
+.book.hp-editorial .h1::after {
+  content: ""; display: block; width: 3em; height: 2px; background: var(--accent); margin: 0.8em auto 0;
+}
+.book.hp-editorial .h2 { text-transform: uppercase; letter-spacing: 0.12em; font-weight: 600; }
+.book.hp-editorial .h3 { font-variant: small-caps; letter-spacing: 0.08em; font-weight: 700; }
+
+/* Poster — heavy display with an accent underline */
+.book.hp-poster .h1 { font-weight: 800; letter-spacing: -0.045em; line-height: 0.98; }
+.book.hp-poster .h1::after {
+  content: ""; display: block; width: 1.4em; height: 0.12em; background: var(--accent); margin-top: 0.25em;
+}
+.book.hp-poster .h2 { font-weight: 800; letter-spacing: -0.03em; }
+.book.hp-poster .h3 { font-weight: 700; }
+
+/* Minimal — quiet weight changes only */
+.book.hp-minimal .h { font-weight: 600; }
+
+/* Drop caps: renderers wrap the first letter of the first long paragraph after
+   a chapter/section heading in <span class="dc">; it is inert unless .dropcaps */
+.book.dropcaps .dc {
+  float: left;
+  font-size: 3.1em;
+  line-height: 0.8;
+  padding: 0.06em 0.1em 0 0;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+/* ---------- block quotes & verse ---------- */
+.book .q {
+  margin: 1.1em 0;
+  padding: 0.15em 0 0.15em 1.2em;
+  border-left: 3px solid var(--accent);
+  font-style: italic;
+  color: var(--ink-soft);
+  text-indent: 0;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.book.keep-indent .q.in1 { margin-left: 1.5em; }
+.book.keep-indent .q.in2 { margin-left: 3em; }
+.book .v {
+  margin: 1.1em 0 1.1em 1.5em;
+  white-space: pre-line;
+  font-style: italic;
+  text-indent: 0;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.book .v.c { margin-left: 0; text-align: center; }
+
+/* ---------- lists ---------- */
+.book .li {
+  position: relative;
+  margin: 0 0 0.32em 0;
+  padding-left: 1.7em;
+  text-indent: 0;
+  orphans: 2;
+  widows: 2;
+}
+.book .li.u::before {
+  content: "\2022";
+  position: absolute;
+  left: 0.45em;
+  color: var(--accent);
+}
+.book .li.u.in1::before, .book .li.u.in2::before, .book .li.u.in3::before { content: "\2013"; }
+.book .li .m {
+  position: absolute;
+  left: 0;
+  width: 1.35em;
+  text-align: right;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+.book .li.in1 { margin-left: 1.7em; }
+.book .li.in2 { margin-left: 3.4em; }
+.book .li.in3 { margin-left: 5.1em; }
+.book .p + .li { margin-top: 0.35em; }
+.book .li + .p { margin-top: 0.7em; }
+
+/* ---------- code ---------- */
+.book .code {
+  font-family: var(--mono);
+  font-size: 0.82em;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  tab-size: 4;
+  background: var(--tint);
+  border: 1px solid var(--rule);
+  border-radius: 0.45em;
+  padding: 0.8em 1em;
+  margin: 1.1em 0;
+  text-indent: 0;
+  text-align: left;
+  hyphens: none;
+  overflow-wrap: anywhere;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.book .rc { font-family: var(--mono); font-size: 0.88em; background: var(--tint); padding: 0.05em 0.3em; border-radius: 0.25em; }
+
+/* ---------- figures & tables ---------- */
+.book .fig {
+  margin: 1.2em 0;
+  text-align: center;
+  text-indent: 0;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.book .fig img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.3em;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.12);
+}
+.book .fig figcaption {
+  font-size: 0.82em;
+  color: var(--ink-soft);
+  font-style: italic;
+  margin-top: 0.55em;
+}
+.book .tbl {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 1.2em 0;
+  font-size: 0.86em;
+  line-height: 1.4;
+  text-indent: 0;
+  text-align: left;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+.book .tbl th, .book .tbl td {
+  border: 1px solid var(--rule);
+  padding: 0.4em 0.65em;
+  vertical-align: top;
+  text-align: left;
+}
+.book .tbl th { font-weight: 700; background: var(--tint); }
+
+/* ---------- misc ---------- */
+.book .ti { margin: 0.3em 0; text-indent: 0; color: var(--ink-soft); }
+.book sup { font-size: 0.7em; line-height: 0; vertical-align: super; }
+.book b, .book strong { font-weight: 700; }

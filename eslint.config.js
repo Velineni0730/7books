@@ -17,5 +17,10 @@ export default defineConfig([
       globals: globals.browser,
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
+    rules: {
+      // The reader measures the DOM (CSS-column pagination) and then stores the result in state;
+      // that "measure → setState" pattern is intentional and covered by the layout effects.
+      'react-hooks/set-state-in-effect': 'off',
+    },
   },
 ])
