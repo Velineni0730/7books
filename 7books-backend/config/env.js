@@ -64,8 +64,24 @@ if (process.platform === 'darwin') {
   PY_ENV.DYLD_FALLBACK_LIBRARY_PATH = [...libs, process.env.DYLD_FALLBACK_LIBRARY_PATH].filter(Boolean).join(':');
 }
 
+// Small hosts (Render free: 512 MB RAM / 0.1 CPU) → conservative conversion settings.
+// Defaults to ON in production; override with LOW_RESOURCE=0|1.
+const lr = pick('LOW_RESOURCE');
+const lowResource = lr ? /^(1|true|yes)$/i.test(lr) : isProd;
+
+// Environment for the Python conversion/export children.
+const PY_JOB_ENV = {
+  ...PY_ENV,
+  PYTHONUNBUFFERED: '1',
+  OMP_THREAD_LIMIT: '1', // Tesseract: one thread (more just thrashes a tiny CPU)
+  OMP_NUM_THREADS: '1',
+  LOW_RESOURCE: lowResource ? '1' : '0',
+};
+
 module.exports = {
   PY_ENV,
+  PY_JOB_ENV,
+  lowResource,
   isProd,
   mode: isProd ? 'production' : 'development',
   PORT,

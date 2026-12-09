@@ -53,7 +53,7 @@ function tools() {
   if (toolsCache && Date.now() - toolsCache.at < 10 * 60 * 1000) return Promise.resolve(toolsCache.value);
   const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   return new Promise((resolve) => {
-    execFile(py, [path.join(__dirname, 'python', 'check_env.py')], { timeout: 20000 }, (err, out) => {
+    execFile(py, [path.join(__dirname, 'python', 'check_env.py')], { timeout: 20000, env: config.PY_ENV }, (err, out) => {
       let value;
       try { value = err ? { python: false } : { python: true, ...JSON.parse(out.trim().split('\n').pop()) }; } catch { value = { python: false }; }
       toolsCache = { at: Date.now(), value };
@@ -68,7 +68,8 @@ const health = async (req, res) => {
     mode: config.mode,
     db: dbState[mongoose.connection.readyState] ?? 'unknown',
     uploadsDir: config.isProd ? undefined : config.UPLOADS_DIR,
-    tools: await tools()
+    // Python/tool probing only on request (?tools=1) so Render's frequent health checks stay cheap
+    tools: req.query.tools ? await tools() : undefined
   });
 };
 app.get('/health', health);
@@ -115,6 +116,7 @@ async function startServer() {
     mongoose.connection.on('disconnected', () => console.warn('⚠️  MongoDB disconnected'));
     mongoose.connection.on('error', err => console.error('MongoDB error:', err.message));
     
+    require('./routes/books').recoverStaleJobs(); // resume / fail books a restart left half-converted
     const PORT = config.PORT;
     app.listen(PORT, '0.0.0.0', () => console.log(`🚀 Server running on port ${PORT} · ${config.mode} · uploads: ${config.isProd ? 'configured' : config.UPLOADS_DIR}`));
   } catch (err) {

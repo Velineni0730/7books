@@ -21,12 +21,14 @@ Protocol (stdout, one per line):
 """
 import argparse
 import collections
+import gc
 import json
 import os
 import re
 import shutil
 import statistics
 import sys
+import time
 import warnings
 
 warnings.filterwarnings("ignore")
@@ -35,6 +37,39 @@ try:
     import pymupdf as fitz
 except ImportError:  # older PyMuPDF
     import fitz
+
+# ---- resource profile ------------------------------------------------------
+# On small hosts (Render free: 512 MB RAM, 0.1 CPU) the server sets LOW_RESOURCE=1. We then
+# trade a little fidelity for a lot less memory/time: lower OCR dpi, a cap on OCR pages, smaller
+# figure renders, and we skip table/figure detection on drawing-heavy pages.
+LOW = os.environ.get("LOW_RESOURCE", "") in ("1", "true", "yes")
+OCR_DPI = int(os.environ.get("OCR_DPI") or (200 if LOW else 300))
+MAX_OCR_PAGES = int(os.environ.get("MAX_OCR_PAGES") or (80 if LOW else 100000))
+MAX_DRAW_TABLES = 500 if LOW else 2500    # skip find_tables above this many vector ops
+MAX_DRAW_FIGS = 400 if LOW else 2500      # skip cluster_drawings above this many
+
+
+# If the heavy layout add-on is installed anyway, PyMuPDF routes find_tables() through an ML model
+# (hundreds of MB). On small hosts we skip table detection rather than risk being OOM-killed.
+try:
+    import importlib.util as _ilu
+    HAS_LAYOUT = _ilu.find_spec("pymupdf_layout") is not None or _ilu.find_spec("onnxruntime") is not None
+except Exception:
+    HAS_LAYOUT = False
+if HAS_LAYOUT and LOW:
+    MAX_DRAW_TABLES = -1
+    sys.stderr.write("[extract] pymupdf-layout/onnxruntime detected: skipping table detection (low-resource mode)\n")
+
+
+def relax(pi):
+    """Give memory back to the OS every few pages (MuPDF keeps a cache; Python keeps garbage)."""
+    if pi % 15 == 14:
+        try:
+            fitz.TOOLS.store_shrink(100)
+        except Exception:
+            pass
+        gc.collect()
+
 
 TERMINAL = tuple('.?!:;"\u201d\u2019)]\u00bb\u2026')
 BULLET_RE = re.compile(r"^\s*([\u00a2\u2022\u25cf\u25aa\u25a0\u25e6\u25cb\u00b7\u2023\u2043\u25ab\u2219\u25fc\u25aa*\-\u2013\u2014])\s+(?=\S)")
@@ -57,7 +92,15 @@ def emit(kind, payload):
     sys.stdout.flush()
 
 
+_last_prog = {"t": 0.0, "stage": None}
+
+
 def progress(stage, p):
+    # Throttled: at most ~3 messages/second unless the stage changes (keeps the server quiet).
+    now = time.time()
+    if stage == _last_prog["stage"] and p < 1 and now - _last_prog["t"] < 0.35:
+        return
+    _last_prog["t"], _last_prog["stage"] = now, stage
     emit("PROGRESS", {"stage": stage, "p": round(min(max(p, 0), 1), 3)})
 
 
@@ -376,7 +419,9 @@ def save_clip(page, rect, outdir, name_base, png=False, max_w=1500):
     rect = rect & page.rect
     if rect.is_empty:
         return None
-    dpi = max(110, min(200, int(72 * max_w / max(rect.width, 1))))
+    if LOW:
+        max_w = min(max_w, 1100)
+    dpi = max(96 if LOW else 110, min(160 if LOW else 200, int(72 * max_w / max(rect.width, 1))))
     pix = page.get_pixmap(clip=rect, dpi=dpi, alpha=False)
     ext = "png" if png else "jpg"
     fn = f"{name_base}.{ext}"
@@ -436,7 +481,7 @@ def find_tables(page, lines):
     return tabs
 
 
-def find_figures(page, doc_state, tables, lines, text_lines_count):
+def find_figures(page, doc_state, tables, lines, text_lines_count, allow_vector=True):
     figs_rects = []
     pr = page.rect
     parea = pr.get_area() or 1
@@ -455,7 +500,7 @@ def find_figures(page, doc_state, tables, lines, text_lines_count):
         n_draw = len(page.get_cdrawings())
     except Exception:
         n_draw = 0
-    if n_draw >= 3:
+    if allow_vector and n_draw >= 3:
         try:
             for r in page.cluster_drawings():
                 r = fitz.Rect(r) & pr
@@ -617,9 +662,9 @@ def extract(pdf_path, outdir, title_hint="", ocr_lang="eng", allow_ocr=True, max
         need_ocr = (text_len < 25 and coverage > 0.35) or (text_len >= 25 and is_garbled(sample) and coverage > 0.2)
         mode = "text"
         if need_ocr:
-            if can_ocr:
+            if can_ocr and ocr_pages < MAX_OCR_PAGES:
                 try:
-                    tp = page.get_textpage_ocr(flags=fitz.TEXT_PRESERVE_LIGATURES, language=ocr_lang, dpi=300, full=True)
+                    tp = page.get_textpage_ocr(flags=fitz.TEXT_PRESERVE_LIGATURES, language=ocr_lang, dpi=OCR_DPI, full=True)
                     lines = page_lines(page, textpage=tp, ocr=True)
                     mode = "ocr"
                     ocr_pages += 1
@@ -631,12 +676,14 @@ def extract(pdf_path, outdir, title_hint="", ocr_lang="eng", allow_ocr=True, max
         pages_lines.append(lines)
         page_mode.append(mode)
         progress("reading", 0.02 + 0.45 * (pi + 1) / n_pages)
+        relax(pi)
 
     if any(m == "image" for m in page_mode):
         imaged_pages = sum(1 for m in page_mode if m == "image")
-        warnings_out.append(
-            f"{imaged_pages} scanned page(s) were kept as images because OCR (Tesseract) is not available on the server."
-        )
+        if not can_ocr:
+            warnings_out.append(f"{imaged_pages} scanned page(s) were kept as images because OCR (Tesseract) is not available on the server.")
+        elif ocr_pages >= MAX_OCR_PAGES:
+            warnings_out.append(f"Only the first {MAX_OCR_PAGES} scanned pages were read with OCR to fit this server; {imaged_pages} later page(s) were kept as images.")
 
     # ---------------- Pass B: doc-level statistics ----------------
     progress("analysing", 0.5)
@@ -757,10 +804,20 @@ def extract(pdf_path, outdir, title_hint="", ocr_lang="eng", allow_ocr=True, max
             n_draw = len(page.get_cdrawings())
         except Exception:
             n_draw = 0
-        if mode == "text" and n_draw >= 6:
-            tables = find_tables(page, lines)
+        if mode == "text" and 6 <= n_draw <= MAX_DRAW_TABLES:
+            try:
+                tables = find_tables(page, lines)
+            except Exception:  # incl. MemoryError — skip tables on this page, keep going
+                tables = []
+        figure_rects = []
         if mode != "ocr":
-            for r, vec in find_figures(page, state, [fitz.Rect(t.x0, t.y0, t.x1, t.y1) for t in tables], lines, len(lines)):
+            try:
+                figure_rects = find_figures(page, state, [fitz.Rect(t.x0, t.y0, t.x1, t.y1) for t in tables], lines, len(lines),
+                                            allow_vector=n_draw <= MAX_DRAW_FIGS)
+            except Exception:
+                figure_rects = []
+        if mode != "ocr":
+            for r, vec in figure_rects:
                 if pi == 0 and r.get_area() / (pw * ph) > 0.5:
                     continue  # cover art handled below
                 if state["img_n"] >= 400:
@@ -997,6 +1054,7 @@ def extract(pdf_path, outdir, title_hint="", ocr_lang="eng", allow_ocr=True, max
         flush()  # paragraphs never continue across a page unless handled above → keep open instead
         # NOTE: continuation across pages is handled by merge_blocks() below
         progress("structuring", 0.5 + 0.45 * (pi + 1) / n_pages)
+        relax(pi)
 
     flush()
     progress("finishing", 0.96)

@@ -45,3 +45,37 @@ export async function api(path, { method = "GET", body, headers = {}, form, sign
   }
   return data;
 }
+
+const sleep = (ms, signal) => new Promise((resolve) => {
+  const t = setTimeout(resolve, ms);
+  signal?.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+});
+const waitVisible = (signal) => new Promise((resolve) => {
+  if (typeof document === "undefined" || !document.hidden) return resolve();
+  const on = () => { if (!document.hidden) { document.removeEventListener("visibilitychange", on); resolve(); } };
+  document.addEventListener("visibilitychange", on);
+  signal?.addEventListener("abort", () => { document.removeEventListener("visibilitychange", on); resolve(); }, { once: true });
+});
+
+// Follow a PDF conversion with as few requests as possible: the server holds each request open until
+// something changes (long-poll), we back off when the server is unreachable (e.g. a sleeping Render
+// instance), and we pause entirely while the tab is hidden. Resolves with the final status (or null if aborted).
+export async function watchConversion(id, onUpdate, signal) {
+  let since, stage, fails = 0;
+  while (!signal?.aborted) {
+    if (typeof document !== "undefined" && document.hidden) { await waitVisible(signal); continue; }
+    try {
+      const q = since === undefined ? "wait=25" : `wait=25&since=${since}&stage=${encodeURIComponent(stage || "")}`;
+      const st = await api(`/api/books/${id}/status?${q}`, { signal });
+      fails = 0; since = st.progress; stage = st.stage;
+      onUpdate?.(st);
+      if (st.status !== "processing") return st;
+    } catch (e) {
+      if (signal?.aborted || e.name === "AbortError") return null;
+      if ([401, 403, 404].includes(e.status)) throw e;
+      fails += 1;
+      await sleep(Math.min(30000, 2000 * 2 ** Math.min(fails, 4)), signal);
+    }
+  }
+  return null;
+}

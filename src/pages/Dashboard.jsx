@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import PageShell from "../components/PageShell";
-import { API_URL, api, assetUrl, friendlyNetworkError, getToken } from "../lib/api";
+import { API_URL, api, assetUrl, friendlyNetworkError, getToken, watchConversion } from "../lib/api";
 
 const OCR = [["eng", "English"], ["hin", "Hindi"], ["tel", "Telugu"], ["tam", "Tamil"], ["spa", "Spanish"], ["fra", "French"], ["deu", "German"]];
 const STAGES = { queued: "Waiting in line", opening: "Opening PDF", reading: "Reading pages", analysing: "Finding structure", structuring: "Rebuilding the book", finishing: "Polishing", done: "Done" };
@@ -45,8 +45,30 @@ export default function Dashboard() {
   }, [nav]);
 
   useEffect(() => { if (!getToken()) nav("/login"); else refresh(); }, [nav, refresh]);
-  const anyBusy = books?.some((b) => b.status === "processing");
-  useEffect(() => { if (!anyBusy) return; const t = setInterval(refresh, 1500); return () => clearInterval(t); }, [anyBusy, refresh]);
+  // Follow each converting book with one long-poll request (see lib/api.js) — no list re-fetching.
+  const watching = useRef(new Map());
+  useEffect(() => {
+    if (!books) return;
+    books.filter((b) => b.status === "processing").forEach((b) => {
+      if (watching.current.has(b._id)) return;
+      const ctrl = new AbortController();
+      watching.current.set(b._id, ctrl);
+      watchConversion(
+        b._id,
+        (st) => setBooks((bs) => bs && bs.map((x) => (x._id === b._id ? { ...x, status: st.status, stage: st.stage, progress: st.progress, error: st.error } : x))),
+        ctrl.signal,
+      )
+        .then(async (final) => {
+          if (final?.status === "ready") {
+            const full = await api(`/api/books/${b._id}`);
+            setBooks((bs) => bs && bs.map((x) => (x._id === full._id ? full : x)));
+          }
+        })
+        .catch(() => {})
+        .finally(() => { if (watching.current.get(b._id) === ctrl) watching.current.delete(b._id); });
+    });
+  }, [books]);
+  useEffect(() => () => { watching.current.forEach((c) => c.abort()); watching.current.clear(); }, []);
 
   const pick = (f) => {
     if (!f) return;

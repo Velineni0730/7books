@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api } from "../lib/api";
+import { API_URL, api, getToken, watchConversion } from "../lib/api";
 import { tidyWord } from "../lib/dictionary";
 import { DEFAULT_PREFS, buildBookStyle, resolveTheme } from "../lib/presets";
 import BookContent, { CoverCard } from "../components/reader/BookContent";
@@ -77,42 +77,60 @@ export default function Reader() {
   const wheelLock = useRef(0);
   const touch = useRef(null);
 
+  const prefsSynced = useRef("");
+  const progressSync = useRef({ at: 0, sent: "" });
+  const latest = useRef({ prefs: null, block: 0, pct: 0 });
   const set = useCallback((patch) => setPrefsState((p) => ({ ...p, ...patch })), []);
 
+  // one place that talks to the server about reading state; only sends what actually changed
+  const flushToServer = useCallback((keepalive) => {
+    if (!meta?.owner || !getToken()) return;
+    const body = {};
+    const { prefs: pf, block, pct: p } = latest.current;
+    const key = `${block}:${p}`;
+    if (phase.name === "ready" && key !== progressSync.current.sent) { body.lastBlock = block; body.progressPct = p; progressSync.current = { at: Date.now(), sent: key }; }
+    if (pf && JSON.stringify(pf) !== prefsSynced.current) { body.preferences = pf; prefsSynced.current = JSON.stringify(pf); }
+    if (!Object.keys(body).length) return;
+    fetch(`${API_URL}/api/books/${id}`, {
+      method: "PATCH", keepalive,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken()}` },
+      body: JSON.stringify(body),
+    }).catch(() => {});
+  }, [id, meta?.owner, phase.name]);
   // ───────────── load ─────────────
   useEffect(() => {
-    let dead = false, timer;
+    const ctrl = new AbortController();
+    let dead = false;
+    const fail = (message) => !dead && setPhase({ name: "error", message });
+    const waitForReady = async () => {
+      try {
+        const final = await watchConversion(id, (st) => !dead && setPhase({ name: "processing", progress: st.progress, stage: st.stage }), ctrl.signal);
+        if (dead || !final) return;
+        if (final.status === "failed") return fail(final.error || "Conversion failed");
+        await fetchContent();
+      } catch (e) { fail(e.message); }
+    };
     const fetchContent = async () => {
       const d = await api(`/api/books/${id}/content`);
       if (dead) return;
-      if (d?.status === "processing") { timer = setTimeout(poll, 1100); return; }
+      if (d?.status === "processing") return waitForReady();
       setDoc(d); setBlocks(d.blocks || []); setPhase({ name: "ready" });
-    };
-    const poll = async () => {
-      try {
-        const st = await api(`/api/books/${id}/status`);
-        if (dead) return;
-        if (st.status === "failed") return setPhase({ name: "error", message: st.error || "Conversion failed" });
-        if (st.status === "ready") return fetchContent();
-        setPhase({ name: "processing", progress: st.progress, stage: st.stage });
-        timer = setTimeout(poll, 1100);
-      } catch (e) { if (!dead) setPhase({ name: "error", message: e.message }); }
     };
     (async () => {
       try {
         const m = await api(`/api/books/${id}`);
         if (dead) return;
         setMeta(m);
-        if (m.status === "processing") { setPhase({ name: "processing", progress: m.progress, stage: m.stage }); poll(); }
-        else if (m.status === "failed") setPhase({ name: "error", message: m.error || "Conversion failed" });
+        if (m.status === "processing") { setPhase({ name: "processing", progress: m.progress, stage: m.stage }); waitForReady(); }
+        else if (m.status === "failed") fail(m.error || "Conversion failed");
         else await fetchContent();
       } catch (e) {
         if (dead) return;
         if (e.status === 401) nav("/login");
-        else setPhase({ name: "error", message: e.status === 404 ? "We couldn’t find that book." : e.message });
+        else fail(e.status === 404 ? "We couldn’t find that book." : e.message);
       }
     })();
-    return () => { dead = true; clearTimeout(timer); };
+    return () => { dead = true; ctrl.abort(); };
   }, [id, nav]);
 
   useEffect(() => { if (meta?.title) document.title = `${meta.title} — 7books`; return () => { document.title = "7books"; }; }, [meta?.title]);
@@ -123,7 +141,9 @@ export default function Reader() {
     let global = {}, local = {};
     try { global = JSON.parse(localStorage.getItem("7books_prefs_default") || "{}"); } catch { /* */ }
     try { local = JSON.parse(localStorage.getItem(`7books_prefs_${id}`) || "{}"); } catch { /* */ }
-    setPrefsState({ ...DEFAULT_PREFS, ...global, dictLang: meta.language || "en", ...(meta.preferences || {}), ...local });
+    const merged = { ...DEFAULT_PREFS, ...global, dictLang: meta.language || "en", ...(meta.preferences || {}), ...local };
+    prefsSynced.current = JSON.stringify(merged); // don't re-send what we just loaded
+    setPrefsState(merged);
     setPrefsReady(true);
   }, [meta?._id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -132,10 +152,11 @@ export default function Reader() {
     localStorage.setItem(`7books_prefs_${id}`, JSON.stringify(prefs));
     const { dictLang, chapterBreaks, ...g } = prefs; // eslint-disable-line no-unused-vars
     localStorage.setItem("7books_prefs_default", JSON.stringify(g));
-    if (!meta?.owner) return;
-    const t = setTimeout(() => api(`/api/books/${id}`, { method: "PATCH", body: { preferences: prefs } }).catch(() => {}), 1500);
+    latest.current.prefs = prefs;
+    if (!meta?.owner || JSON.stringify(prefs) === prefsSynced.current) return;
+    const t = setTimeout(() => flushToServer(false), 8000); // settings sync is not urgent
     return () => clearTimeout(t);
-  }, [prefs, prefsReady, id, meta?.owner]);
+  }, [prefs, prefsReady, id, meta?.owner]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ───────────── theme + geometry ─────────────
   const theme = useMemo(() => resolveTheme(prefs.theme, doc?.cover?.colors), [prefs.theme, doc]);
@@ -280,16 +301,22 @@ export default function Reader() {
 
   const pct = isScroll ? scrollPct : totalSpreads > 1 ? spreadIdx / (totalSpreads - 1) : 0;
 
-  // persist progress
+  // persist progress: localStorage right away (free); the server at most once a minute + when you leave
   useEffect(() => {
     if (phase.name !== "ready" || !meta) return;
     const p = Math.round(pct * 100);
-    const t = setTimeout(() => {
-      localStorage.setItem(`7books_progress_${id}`, JSON.stringify({ block: curBlock, pct: p }));
-      if (meta.owner) api(`/api/books/${id}`, { method: "PATCH", body: { lastBlock: curBlock, progressPct: p } }).catch(() => {});
-    }, 1400);
-    return () => clearTimeout(t);
-  }, [curBlock, pct, phase.name, id, meta]);
+    latest.current.block = curBlock; latest.current.pct = p;
+    const t = setTimeout(() => localStorage.setItem(`7books_progress_${id}`, JSON.stringify({ block: curBlock, pct: p })), 500);
+    const t2 = setTimeout(() => { if (Date.now() - progressSync.current.at > 60000) flushToServer(false); }, 3000);
+    return () => { clearTimeout(t); clearTimeout(t2); };
+  }, [curBlock, pct, phase.name, id, meta]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const onHide = () => { if (document.visibilityState === "hidden") flushToServer(true); };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onHide);
+    return () => { document.removeEventListener("visibilitychange", onHide); window.removeEventListener("pagehide", onHide); flushToServer(true); };
+  }, [flushToServer]);
 
   // ───────────── dictionary (select a word) ─────────────
   useEffect(() => {

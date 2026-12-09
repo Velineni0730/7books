@@ -19,6 +19,8 @@ RUN pip3 install --break-system-packages -r requirements.txt
 
 COPY . .
 
+# Keep Node small so Node + the Python converter fit in 512 MB (Render free)
+ENV NODE_OPTIONS=--max-old-space-size=160
 # Render/hosts inject PORT; locally it defaults to 5001
 EXPOSE 5001
 
